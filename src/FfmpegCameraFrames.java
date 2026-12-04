@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -39,9 +40,9 @@ final class FfmpegCameraFrames implements AutoCloseable {
     /** Bytes per raw RGB24 frame. */
     private static final int FRAME_BYTES = FRAME_W * FRAME_H * 3;
 
-    /** Pattern to parse modes like: 1280x720@[30.000030 30.000030]fps */
+    /** Pattern to parse modes like: 1280x720@[1.000000 30.000000]fps (min and max frame rate) */
     private static final Pattern MODE_PATTERN =
-        Pattern.compile("(\\d+)x(\\d+)@\\[([\\d.]+)\\s");
+        Pattern.compile("(\\d+)x(\\d+)@\\[([\\d.]+)\\s+([\\d.]+)\\]");
 
     private final AtomicReference<ImageData> latestFrame;
     private final AtomicReference<String> status;
@@ -111,9 +112,10 @@ final class FfmpegCameraFrames implements AutoCloseable {
     private static final class CameraMode {
         final int width;
         final int height;
-        final int fps;
+        /** Exact frame rate as the camera reports it: avfoundation rejects 30 when the camera says 30.000030. */
+        final double fps;
 
-        CameraMode(int width, int height, int fps) {
+        CameraMode(int width, int height, double fps) {
             this.width = width;
             this.height = height;
             this.fps = fps;
@@ -126,7 +128,11 @@ final class FfmpegCameraFrames implements AutoCloseable {
 
         @Override
         public String toString() {
-            return width + "x" + height + "@" + fps;
+            return width + "x" + height + "@" + fpsArg();
+        }
+
+        String fpsArg() {
+            return String.format(Locale.ROOT, "%.6f", fps);
         }
     }
 
@@ -182,8 +188,8 @@ final class FfmpegCameraFrames implements AutoCloseable {
                 if (m.find()) {
                     int w = Integer.parseInt(m.group(1));
                     int h = Integer.parseInt(m.group(2));
-                    double fpsVal = Double.parseDouble(m.group(3));
-                    int fps = (int) Math.round(fpsVal);
+                    // avfoundation only accepts a frame rate within 0.01 of a range's maximum
+                    double fps = Math.max(Double.parseDouble(m.group(3)), Double.parseDouble(m.group(4)));
                     // Deduplicate: only add if we don't already have this exact mode
                     boolean duplicate = false;
                     for (CameraMode existing : modes) {
@@ -258,7 +264,7 @@ final class FfmpegCameraFrames implements AutoCloseable {
                 if (byPixels != 0) {
                     return byPixels;
                 }
-                return Integer.compare(b.fps, a.fps); // higher fps first
+                return Double.compare(b.fps, a.fps); // higher fps first
             }
         });
         // Pick smallest resolution that's at least as big as our output
@@ -286,7 +292,7 @@ final class FfmpegCameraFrames implements AutoCloseable {
             cmd.add("avfoundation");
             if (best != null) {
                 cmd.add("-framerate");
-                cmd.add(String.valueOf(best.fps));
+                cmd.add(best.fpsArg());
                 cmd.add("-video_size");
                 cmd.add(best.width + "x" + best.height);
             }
@@ -299,7 +305,7 @@ final class FfmpegCameraFrames implements AutoCloseable {
             cmd.add("dshow");
             if (best != null) {
                 cmd.add("-framerate");
-                cmd.add(String.valueOf(best.fps));
+                cmd.add(best.fpsArg());
                 cmd.add("-video_size");
                 cmd.add(best.width + "x" + best.height);
             }
@@ -310,7 +316,7 @@ final class FfmpegCameraFrames implements AutoCloseable {
             cmd.add("v4l2");
             if (best != null) {
                 cmd.add("-framerate");
-                cmd.add(String.valueOf(best.fps));
+                cmd.add(best.fpsArg());
                 cmd.add("-video_size");
                 cmd.add(best.width + "x" + best.height);
             }
